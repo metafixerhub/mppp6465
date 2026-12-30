@@ -15,6 +15,50 @@ const {
   connectMongo,
 } = require('./services/mongo');
 
+// Personal settings (stored in MongoDB merchants collection as 'master')
+let appSettings = {
+  businessName: 'My Shop',
+  upiId: '',
+  gmailUser: '',
+  gmailAppPass: '',
+  qrImagePath: '/uploads/default-qr.jpeg',
+};
+
+async function loadSettings() {
+  try {
+    const m = await MerchantModel.findOne({ id: 'master' }).lean();
+    if (m) {
+      appSettings.businessName = m.businessName || appSettings.businessName;
+      appSettings.upiId = m.upiId || appSettings.upiId;
+      appSettings.gmailUser = m.gmailUser || appSettings.gmailUser;
+      appSettings.gmailAppPass = m.gmailAppPass || appSettings.gmailAppPass;
+      appSettings.qrImagePath = m.qrImagePath || appSettings.qrImagePath;
+    }
+  } catch (e) {
+    console.warn('[Settings] load failed:', e.message);
+  }
+}
+
+async function saveSettings() {
+  try {
+    await MerchantModel.findOneAndUpdate(
+      { id: 'master' },
+      {
+        $set: {
+          businessName: appSettings.businessName,
+          upiId: appSettings.upiId,
+          gmailUser: appSettings.gmailUser,
+          gmailAppPass: appSettings.gmailAppPass,
+          qrImagePath: appSettings.qrImagePath,
+        },
+      },
+      { upsert: true }
+    );
+  } catch (e) {
+    console.error('[Settings] save failed:', e.message);
+  }
+}
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const MASTER_KEY = process.env.MASTER_KEY;
@@ -95,7 +139,7 @@ function verifyWebhookSignature(rawBody, signature, secret) {
 // ==============================================================
 // Connect MongoDB
 // ==============================================================
-connectMongo(process.env.MONGODB_URI);
+connectMongo(process.env.MONGODB_URI).then(() => loadSettings());
 
 // ==============================================================
 // 1. AUTHENTICATION (Master Key only)
@@ -598,6 +642,48 @@ app.get('/api/admin/virtual-accounts', requireMasterKey, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Failed to fetch virtual accounts' });
+  }
+});
+
+// ==============================================================
+// 5. PERSONAL SETTINGS (Master Key)
+// ==============================================================
+
+app.get('/api/settings', requireMasterKey, async (req, res) => {
+  res.json({
+    success: true,
+    data: {
+      businessName: appSettings.businessName,
+      upiId: appSettings.upiId,
+      gmailUser: appSettings.gmailUser,
+      qrImagePath: appSettings.qrImagePath,
+      // Never return the app pass
+    },
+  });
+});
+
+app.post('/api/settings', requireMasterKey, async (req, res) => {
+  try {
+    const { businessName, upiId, gmailUser, gmailAppPass } = req.body;
+
+    appSettings.businessName = businessName || appSettings.businessName;
+    appSettings.upiId = upiId || appSettings.upiId;
+    appSettings.gmailUser = gmailUser || appSettings.gmailUser;
+    if (gmailAppPass) appSettings.gmailAppPass = gmailAppPass;
+
+    await saveSettings();
+
+    res.json({
+      success: true,
+      message: 'Settings saved',
+      data: {
+        businessName: appSettings.businessName,
+        upiId: appSettings.upiId,
+        gmailUser: appSettings.gmailUser,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, error: 'Failed to save settings' });
   }
 });
 

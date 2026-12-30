@@ -139,6 +139,35 @@
         <button id="createOrderBtn" style="padding: 10px 24px; background: #6366f1; color: #fff; border: none; border-radius: 8px; cursor: pointer; font-weight: 600;">Create Order</button>
       </div>
 
+      <!-- Settings Section -->
+      <div style="background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 24px;">
+        <h2 style="font-size: 18px; font-weight: 600; margin-bottom: 16px;">Shop Settings</h2>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <label style="display: block; font-size: 13px; color: #64748b; margin-bottom: 4px;">Shop Name</label>
+            <input type="text" id="shopNameInput" placeholder="Your shop name" style="padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; width: 100%;">
+          </div>
+          <div>
+            <label style="display: block; font-size: 13px; color: #64748b; margin-bottom: 4px;">UPI ID (e.g. you@upi)</label>
+            <input type="text" id="upiIdInput" placeholder="yourhandle@upi" style="padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; width: 100%;">
+          </div>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px;">
+          <div>
+            <label style="display: block; font-size: 13px; color: #64748b; margin-bottom: 4px;">Gmail Address (for bank alerts)</label>
+            <input type="email" id="gmailUserInput" placeholder="you@gmail.com" style="padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; width: 100%;">
+          </div>
+          <div>
+            <label style="display: block; font-size: 13px; color: #64748b; margin-bottom: 4px;">Gmail App Password (16 chars)</label>
+            <input type="password" id="gmailAppPassInput" placeholder="16-char app password" style="padding: 10px; border: 1px solid #e2e8f0; border-radius: 8px; width: 100%;">
+          </div>
+        </div>
+        <div style="color: #64748b; font-size: 12px; margin-bottom: 12px;">
+          <strong>Note:</strong> Gmail App Password is NOT your regular password. Get it from Google Account → Security → App Passwords.
+        </div>
+        <button id="saveSettingsBtn" style="padding: 10px 24px; background: #10b981; color: #fff; border: none; border-radius: 8px; cursor: pointer; font-weight: 600;">Save Settings</button>
+      </div>
+
       <!-- Orders Table -->
       <div style="background: #fff; border-radius: 12px; padding: 24px; box-shadow: 0 1px 3px rgba(0,0,0,0.1);">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
@@ -215,11 +244,31 @@
     function showDashboard() {
       loginScreen.classList.add('hidden');
       dashboardScreen.classList.remove('hidden');
+      loadMetrics();
+      loadOrders();
+      loadSettings();
     }
 
     function showLogin() {
       loginScreen.classList.remove('hidden');
       dashboardScreen.classList.add('hidden');
+    }
+
+    async function loadSettings() {
+      try {
+        const res = await fetch('/api/settings', {
+          headers: { 'x-master-key': masterKey }
+        });
+        const data = await res.json();
+        if (data.success) {
+          const s = data.data;
+          document.getElementById('shopNameInput').value = s.businessName || '';
+          document.getElementById('upiIdInput').value = s.upiId || '';
+          document.getElementById('gmailUserInput').value = s.gmailUser || '';
+        }
+      } catch (e) {
+        console.warn('Settings load error:', e);
+      }
     }
 
     async function loadMetrics() {
@@ -307,6 +356,30 @@
     document.getElementById('refreshBtn').addEventListener('click', () => {
       loadOrders();
       loadMetrics();
+    });
+
+    // Save settings
+    document.getElementById('saveSettingsBtn').addEventListener('click', async () => {
+      const shopName = document.getElementById('shopNameInput').value.trim();
+      const upiId = document.getElementById('upiIdInput').value.trim();
+      const gmailUser = document.getElementById('gmailUserInput').value.trim();
+      const gmailAppPass = document.getElementById('gmailAppPassInput').value.trim();
+
+      try {
+        const res = await fetch('/api/settings', {
+          method: 'POST',
+          headers: { 'x-master-key': masterKey, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ businessName: shopName, upiId, gmailUser, gmailAppPass })
+        });
+        const data = await res.json();
+        if (data.success) {
+          alert('Settings saved!');
+        } else {
+          alert('Error: ' + data.error);
+        }
+      } catch (e) {
+        alert('Network error');
+      }
     });
 
     document.getElementById('logoutBtn').addEventListener('click', () => {
