@@ -69,11 +69,13 @@ const OrderModel = mongoose.model('Order', OrderSchema);
 let isConnected = false;
 
 async function connectMongo(uri) {
-  const mongoUri = uri || process.env.MONGODB_URI;
+  let mongoUri = uri || process.env.MONGODB_URI;
   if (!mongoUri) {
     console.warn('[MongoDB] No MONGODB_URI provided in environment.');
     return false;
   }
+  // If multiple URIs are pasted (space-separated), use only the first one
+  mongoUri = mongoUri.split(/\s+/)[0].trim();
 
   try {
     if (mongoose.connection.readyState === 1) {
