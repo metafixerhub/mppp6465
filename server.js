@@ -15,6 +15,7 @@ const {
   connectMongo,
 } = require('./services/mongo');
 const multiCluster = require('./services/multiCluster');
+const registerFamGatewayRoutes = require('./services/famgatewayCompat');
 
 // Personal settings (stored in MongoDB merchants collection as 'master')
 let appSettings = {
@@ -740,6 +741,13 @@ app.post('/api/settings', requireMasterKey, async (req, res) => {
 // ==============================================================
 // Fallback SPA
 // ==============================================================
+registerFamGatewayRoutes(app, {
+  OrderModel,
+  VirtualAccountModel,
+  LedgerTransactionModel,
+  requireMasterKey,
+});
+
 app.use((req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });
