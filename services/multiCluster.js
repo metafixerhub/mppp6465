@@ -9,11 +9,16 @@
 
 const mongoose = require('mongoose');
 
-// Parse the comma-separated list of cluster URIs
-const clusterUris = (process.env.MONGODB_URI || '')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
+// Parse comma- or space-separated URIs from MONGODB_URI, plus any CLUSTER3..CLUSTER10 / MONGODB_URI_1..10 env vars
+const envClusterKeys = [
+  'CLUSTER3', 'CLUSTER4', 'CLUSTER5', 'CLUSTER6', 'CLUSTER7', 'CLUSTER8', 'CLUSTER9', 'CLUSTER10',
+  'MONGODB_URI_1', 'MONGODB_URI_2', 'MONGODB_URI_3', 'MONGODB_URI_4', 'MONGODB_URI_5', 'MONGODB_URI_6'
+];
+const rawUris = [
+  ...(process.env.MONGODB_URI || '').split(/[\s,]+/),
+  ...envClusterKeys.map((k) => process.env[k] || '')
+];
+const clusterUris = Array.from(new Set(rawUris.map((s) => s.trim()).filter(Boolean)));
 
 const connections = new Map();
 let fallbackIndex = 0;
