@@ -16,6 +16,7 @@ const {
   OrderModel,
   connectMongo,
 } = require('./services/mongo');
+const multiCluster = require('./services/multiCluster');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -642,6 +643,55 @@ app.get('/api/admin/virtual-accounts', requireMasterKey, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Failed to fetch virtual accounts' });
+  }
+});
+
+// ==============================================================
+// 5. EXTERNAL / MULTI-CLUSTER ENDPOINTS
+// ==============================================================
+
+// GET /api/stats — storage usage stats across all 10 clusters
+app.get('/api/stats', async (req, res) => {
+  try {
+    const stats = await multiCluster.getClusterStatsAll(false);
+    res.json({ success: true, data: stats });
+  } catch (err) {
+    console.error('[Stats] error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to fetch stats' });
+  }
+});
+
+// GET /api/external/stats-embed — simplified stats for embedding on outer websites
+app.get('/api/external/stats-embed', async (req, res) => {
+  try {
+    const stats = await multiCluster.getClusterStatsAll(true);
+    res.json({ success: true, data: stats });
+  } catch (err) {
+    console.error('[StatsEmbed] error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to fetch stats' });
+  }
+});
+
+// POST /api/external/push-data — push JSON data directly into any cluster (1-10)
+app.post('/api/external/push-data', async (req, res) => {
+  try {
+    const { clusterIndex, dbName, collectionName, payload } = req.body;
+    if (!clusterIndex || !dbName || !collectionName || !payload) {
+      return res.status(400).json({
+        success: false,
+        error: 'clusterIndex, dbName, collectionName, and payload are required',
+      });
+    }
+    const result = await multiCluster.pushToCluster(
+      Number(clusterIndex),
+      dbName,
+      collectionName,
+      payload
+    );
+    res.json({ success: true, data: result });
+  } catch (err) {
+    console.error('[PushData] error:', err.message);
+    res.status(500).json({ success: false, error: 'Push failed: ' + err.message });
   }
 });
 
