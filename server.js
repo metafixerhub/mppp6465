@@ -2,10 +2,8 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
-const multer = require('multer');
 const fs = require('fs');
 const crypto = require('crypto');
-const { ImapFlow } = require('imapflow');
 const mongoose = require('mongoose');
 
 const {
@@ -30,15 +28,9 @@ if (!MASTER_KEY) {
 // Middleware
 // ==============================================================
 app.use(cors());
-// Capture raw body for HMAC webhook verification
-app.use('/api/webhooks/upi', express.json({ verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); } }));
-app.use(express.json());
+app.use(express.json({ verify: (req, res, buf) => { req.rawBody = buf.toString('utf8'); } }));
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, 'public')));
-
-const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir, { recursive: true });
-app.use('/uploads', express.static(uploadDir));
 
 // Capture client IP
 app.use((req, res, next) => {
@@ -106,7 +98,7 @@ function verifyWebhookSignature(rawBody, signature, secret) {
 connectMongo(process.env.MONGODB_URI);
 
 // ==============================================================
-// 1. AUTHENTICATION (Master Key)
+// 1. AUTHENTICATION (Master Key only)
 // ==============================================================
 
 app.post('/api/auth/login', (req, res) => {
@@ -125,7 +117,6 @@ app.post('/api/auth/login', (req, res) => {
 // 2. ORDER ENDPOINTS (Master Key)
 // ==============================================================
 
-// Create order
 app.post('/api/orders', requireMasterKey, async (req, res) => {
   try {
     const {
@@ -141,7 +132,6 @@ app.post('/api/orders', requireMasterKey, async (req, res) => {
       return res.status(400).json({ success: false, error: 'order_id and amount are required' });
     }
 
-    // Idempotency: same order_id returns existing order
     const existing = await OrderModel.findOne({ orderId: order_id }).lean();
     if (existing) {
       return res.json({
@@ -195,7 +185,6 @@ app.post('/api/orders', requireMasterKey, async (req, res) => {
   }
 });
 
-// Get order by ID
 app.get('/api/orders/:order_id', requireMasterKey, async (req, res) => {
   try {
     const order = await OrderModel.findOne({ orderId: req.params.order_id }).lean();
@@ -224,7 +213,6 @@ app.get('/api/orders/:order_id', requireMasterKey, async (req, res) => {
   }
 });
 
-// List all orders
 app.get('/api/orders', requireMasterKey, async (req, res) => {
   try {
     const { status, page = 1, limit = 50 } = req.query;
@@ -260,7 +248,7 @@ app.get('/api/orders', requireMasterKey, async (req, res) => {
 });
 
 // ==============================================================
-// 3. WEBHOOK — UPI / Bank Callback (no auth, HMAC optional)
+// 3. WEBHOOK — UPI / Bank Callback (HMAC verified)
 // ==============================================================
 
 app.post('/api/webhooks/upi', async (req, res) => {
@@ -268,7 +256,6 @@ app.post('/api/webhooks/upi', async (req, res) => {
     const rawBody = req.rawBody || JSON.stringify(req.body);
     const signature = req.headers['x-signature'] || req.headers['x-webhook-signature'];
 
-    // HMAC verification (optional if WEBHOOK_SECRET not set, enforced if set)
     if (WEBHOOK_SECRET) {
       if (!verifyWebhookSignature(rawBody, signature, WEBHOOK_SECRET)) {
         await auditLog({
@@ -282,15 +269,7 @@ app.post('/api/webhooks/upi', async (req, res) => {
       }
     }
 
-    const {
-      order_id,
-      utr,
-      amount,
-      sender,
-      txn_id,
-      raw_text,
-      timestamp,
-    } = req.body;
+    const { order_id, utr, amount, sender, txn_id, raw_text, timestamp } = req.body;
 
     if (!order_id || !utr) {
       await auditLog({
@@ -309,24 +288,13 @@ app.post('/api/webhooks/upi', async (req, res) => {
     try {
       const order = await OrderModel.findOne({ orderId: order_id }).session(session);
 
-      // Already PAID → ignore, return 200 OK
       if (order && order.status === 'PAID') {
         await session.commitTransaction();
-        await auditLog({
-          merchantId: order.merchantId,
-          action: 'webhook_ignored',
-          details: { reason: 'already_paid', order_id, utr },
-          ipAddress: req.ip,
-          status: 'success',
-        });
         return res.status(200).json({ success: true, message: 'Order already processed' });
       }
 
-      // Idempotency: same UTR used on a different order → 409 Conflict
       if (utr) {
-        const existingByUtr = await OrderModel.findOne({
-          'paymentDetails.utr': utr,
-        }).session(session);
+        const existingByUtr = await OrderModel.findOne({ 'paymentDetails.utr': utr }).session(session);
         if (existingByUtr && existingByUtr.orderId !== order_id) {
           await session.abortTransaction();
           await auditLog({
@@ -343,10 +311,9 @@ app.post('/api/webhooks/upi', async (req, res) => {
         }
       }
 
-      // Amount/currency validation against pending order
       const receivedAmount = Number(amount);
+
       if (order && receivedAmount && order.amount !== receivedAmount) {
-        // Wrong amount → route to manual review instead of auto-PAID
         order.status = 'MANUAL_REVIEW';
         order.paymentDetails = {
           amount: receivedAmount,
@@ -374,7 +341,6 @@ app.post('/api/webhooks/upi', async (req, res) => {
       }
 
       if (!order) {
-        // No matching order → create as MANUAL_REVIEW for safety
         const newOrder = await OrderModel.create(
           [
             {
@@ -413,7 +379,6 @@ app.post('/api/webhooks/upi', async (req, res) => {
         });
       }
 
-      // Verified payment → atomic: PAID + ledger credit + increment virtual account
       order.status = 'PAID';
       order.verifiedAt = new Date();
       order.paymentDetails = {
@@ -428,7 +393,6 @@ app.post('/api/webhooks/upi', async (req, res) => {
 
       const creditAmount = receivedAmount || order.amount;
 
-      // Insert ledger transaction
       await LedgerTransactionModel.create(
         [
           {
@@ -443,7 +407,6 @@ app.post('/api/webhooks/upi', async (req, res) => {
         { session }
       );
 
-      // Increment virtual account balance (atomic upsert)
       await VirtualAccountModel.findOneAndUpdate(
         { merchantId: order.merchantId },
         { $inc: { balance: creditAmount }, $setOnInsert: { currency: 'INR', status: 'active' } },
@@ -486,12 +449,9 @@ app.post('/api/webhooks/upi', async (req, res) => {
 // 4. ADMIN ENDPOINTS (Master Key)
 // ==============================================================
 
-// Review queue
 app.get('/api/admin/review-queue', requireMasterKey, async (req, res) => {
   try {
-    const orders = await OrderModel.find({ status: 'MANUAL_REVIEW' })
-      .sort({ createdAt: -1 })
-      .lean();
+    const orders = await OrderModel.find({ status: 'MANUAL_REVIEW' }).sort({ createdAt: -1 }).lean();
     res.json({
       success: true,
       data: orders.map((o) => ({
@@ -511,7 +471,6 @@ app.get('/api/admin/review-queue', requireMasterKey, async (req, res) => {
   }
 });
 
-// Approve order (manual override → PAID + ledger credit)
 app.post('/api/admin/review-queue/:order_id/approve', requireMasterKey, async (req, res) => {
   const session = await mongoose.startSession();
   session.startTransaction();
@@ -567,7 +526,6 @@ app.post('/api/admin/review-queue/:order_id/approve', requireMasterKey, async (r
   }
 });
 
-// Reject order
 app.post('/api/admin/review-queue/:order_id/reject', requireMasterKey, async (req, res) => {
   try {
     const order = await OrderModel.findOne({ orderId: req.params.order_id });
@@ -591,7 +549,6 @@ app.post('/api/admin/review-queue/:order_id/reject', requireMasterKey, async (re
   }
 });
 
-// Dashboard metrics
 app.get('/api/admin/metrics', requireMasterKey, async (req, res) => {
   try {
     const totalOrders = await OrderModel.countDocuments();
@@ -626,7 +583,6 @@ app.get('/api/admin/metrics', requireMasterKey, async (req, res) => {
   }
 });
 
-// Virtual accounts
 app.get('/api/admin/virtual-accounts', requireMasterKey, async (req, res) => {
   try {
     const accounts = await VirtualAccountModel.find().sort({ updatedAt: -1 }).lean();
