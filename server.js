@@ -14,6 +14,7 @@ const {
   OrderModel,
   connectMongo,
 } = require('./services/mongo');
+const multiCluster = require('./services/multiCluster');
 
 // Personal settings (stored in MongoDB merchants collection as 'master')
 let appSettings = {
@@ -139,7 +140,10 @@ function verifyWebhookSignature(rawBody, signature, secret) {
 // ==============================================================
 // Connect MongoDB
 // ==============================================================
-connectMongo(process.env.MONGODB_URI).then(() => loadSettings());
+connectMongo(process.env.MONGODB_URI).then(() => {
+  multiCluster.initClusters();
+  loadSettings();
+});
 
 // ==============================================================
 // 1. AUTHENTICATION (Master Key only)
@@ -642,6 +646,52 @@ app.get('/api/admin/virtual-accounts', requireMasterKey, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, error: 'Failed to fetch virtual accounts' });
+  }
+});
+
+// ==============================================================
+// 5. MULTI-CLUSTER ENDPOINTS (stats / push data)
+// ==============================================================
+
+app.get('/api/stats', requireMasterKey, async (req, res) => {
+  try {
+    const stats = await multiCluster.listAllClusterStats();
+    res.json({ success: true, data: stats });
+  } catch (err) {
+    console.error('[Stats] error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to fetch stats' });
+  }
+});
+
+app.get('/api/external/stats-embed', async (req, res) => {
+  try {
+    const stats = await multiCluster.listAllClusterStats();
+    res.json({ success: true, data: stats });
+  } catch (err) {
+    console.error('[StatsEmbed] error:', err.message);
+    res.status(500).json({ success: false, error: 'Failed to fetch stats' });
+  }
+});
+
+app.post('/api/external/push-data', requireMasterKey, async (req, res) => {
+  try {
+    const { clusterIndex, dbName, collectionName, payload } = req.body;
+    if (!clusterIndex || !dbName || !collectionName || !payload) {
+      return res.status(400).json({
+        success: false,
+        error: 'clusterIndex, dbName, collectionName, and payload are required',
+      });
+    }
+    const result = await multiCluster.pushToCluster(
+      Number(clusterIndex),
+      dbName,
+      collectionName,
+      payload
+    );
+    res.json({ success: true, data: result });
+  } catch (err) {
+    console.error('[PushData] error:', err.message);
+    res.status(500).json({ success: false, error: 'Push failed: ' + err.message });
   }
 });
 
